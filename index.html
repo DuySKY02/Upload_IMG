@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Login & Image Vault</title>
+<style>
+/* ==================== GLOBAL ==================== */
+body {font-family:Inter, system-ui, sans-serif; margin:0; padding:0; background:#f5f7fa; transition:0.3s;}
+.dark body {background:#181818; color:#ddd;}
+.container {max-width:900px; margin:40px auto; padding:20px; background:#fff; border-radius:12px; box-shadow:0 8px 22px rgba(0,0,0,0.08); transition:0.3s;}
+.dark .container{background:#242424;}
+h1,h2{color:#4a7aff;}
+.dark h1,h2{color:#8ab4f8;}
+input,button{font-family:inherit;}
+input {width:100%; padding:10px; margin:8px 0; border:1px solid #ccc; border-radius:6px;}
+button {padding:10px; border:none; border-radius:6px; cursor:pointer;}
+button:hover{opacity:0.9;}
+.toggle {text-align:center; margin-top:10px; color:#4a7aff; cursor:pointer; font-size:0.9rem;}
+/* ==================== LOGIN ==================== */
+#loginForm {display:none;}
+/* ==================== HOME ==================== */
+header{display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap;}
+.theme-toggle{cursor:pointer;margin-right:12px;}
+.logout-btn{background:#ff4d4d;color:#fff;padding:6px 12px;border-radius:8px;border:none;cursor:pointer;}
+.logout-btn:hover{background:#cc0000;}
+.uploader{display:inline-block;padding:12px;border:2px dashed #ccc;border-radius:12px;cursor:pointer;margin-right:12px;}
+.grid{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;}
+.grid img{width:120px;height:120px;object-fit:cover;border-radius:8px;cursor:pointer;transition:0.2s;}
+.grid img:hover{transform:scale(1.05);}
+.cover img{width:100%;height:200px;object-fit:cover;border-radius:8px;}
+.meta{margin-top:10px;}
+</style>
+</head>
+<body>
+<div class="container">
+
+<!-- ==================== LOGIN/REGISTER ==================== -->
+<div id="loginForm">
+<h2 id="form-title">Đăng nhập</h2>
+<input type="email" id="email" placeholder="Email">
+<input type="password" id="password" placeholder="Mật khẩu">
+<button id="submitBtn">Đăng nhập</button>
+<div class="toggle" id="toggleForm">Chưa có tài khoản? Đăng ký</div>
+</div>
+
+<!-- ==================== HOME ==================== -->
+<div id="home" style="display:none;">
+<header>
+<h1>My Image Vault</h1>
+<div>
+<span class="theme-toggle" id="themeToggle">🌤 Chế độ sáng</span>
+<button class="logout-btn" id="logoutBtn">Đăng xuất</button>
+</div>
+</header>
+
+<div style="margin-top:20px;">
+<label class="uploader" id="dropzone">
+Kéo thả hoặc chọn ảnh
+<input type="file" id="fileInput" accept="image/*" multiple style="display:none;">
+</label>
+<button id="clearAllBtn">Xóa tất cả</button>
+</div>
+
+<div class="cover" id="coverArea"><div class="placeholder">Chưa có cover</div></div>
+<div class="meta">
+<small>Tổng ảnh: <span id="count">0</span></small>
+<small id="username" style="margin-left:12px;"></small>
+</div>
+
+<div class="grid" id="galleryGrid"></div>
+</div>
+
+</div>
+
+<script>
+// ==================== DB ====================
+const DB_NAME = 'vaultDB', DB_VER = 1, STORE_USERS='users', STORE_IMAGES='images';
+let db;
+function openDB(){return new Promise((res,rej)=>{
+    const r=indexedDB.open(DB_NAME,DB_VER);
+    r.onupgradeneeded = e => {
+        const d = e.target.result;
+        if(!d.objectStoreNames.contains(STORE_USERS)) d.createObjectStore(STORE_USERS,{keyPath:'email'});
+        if(!d.objectStoreNames.contains(STORE_IMAGES)) d.createObjectStore(STORE_IMAGES,{keyPath:'id', autoIncrement:true});
+    };
+    r.onsuccess = e => { db = e.target.result; res(db); };
+    r.onerror = e => rej(e.target.error);
+});}
+function tx(store, mode='readonly'){return db.transaction(store,mode).objectStore(store);}
+function getUser(email){return new Promise((res,rej)=>{const r=tx(STORE_USERS).get(email);r.onsuccess=()=>res(r.result);r.onerror=e=>rej(e.target.error);});}
+function addUser(email,pass){return new Promise((res,rej)=>{const r=tx(STORE_USERS,'readwrite').add({email,pass});r.onsuccess=()=>res();r.onerror=e=>rej(e.target.error);});}
+function addImage(data,email){return new Promise((res,rej)=>{const r=tx(STORE_IMAGES,'readwrite').add({data,email});r.onsuccess=()=>res(r.result);r.onerror=e=>rej(e.target.error);});}
+function getImages(email){return new Promise((res,rej)=>{const r=tx(STORE_IMAGES).getAll();r.onsuccess=()=>res(r.result.filter(i=>i.email===email));r.onerror=e=>rej(e.target.error);});}
+function clearImages(email){return new Promise((res,rej)=>{const t=db.transaction(STORE_IMAGES,'readwrite');const s=t.objectStore(STORE_IMAGES);const r=s.openCursor();r.onsuccess=e=>{const c=e.target.result;if(c){if(c.value.email===email)s.delete(c.key);c.continue();}else res();};r.onerror=e=>rej(e.target.error);});}
+function hash(str){return btoa(str);}
+
+// ==================== LOGIN ====================
+const loginForm=document.getElementById('loginForm');
+const homeDiv=document.getElementById('home');
+const emailInput=document.getElementById('email');
+const passInput=document.getElementById('password');
+const submitBtn=document.getElementById('submitBtn');
+const toggleForm=document.getElementById('toggleForm');
+const formTitle=document.getElementById('form-title');
+
+let isLogin = true;
+
+toggleForm.onclick=()=>{isLogin=!isLogin;formTitle.textContent=isLogin?'Đăng nhập':'Đăng ký';submitBtn.textContent=isLogin?'Đăng nhập':'Đăng ký';toggleForm.textContent=isLogin?'Chưa có tài khoản? Đăng ký':'Đã có tài khoản? Đăng nhập';};
+
+submitBtn.onclick=async()=>{
+    const email=emailInput.value.trim();
+    const pass=passInput.value;
+    if(!email||!pass)return alert("Nhập đầy đủ thông tin");
+    await openDB();
+    if(isLogin){
+        const user=await getUser(email);
+        if(!user) return alert("Không tìm thấy tài khoản");
+        if(user.pass!==hash(pass)) return alert("Sai mật khẩu");
+        localStorage.setItem("user",email);
+        showHome();
+    }else{
+        const exist=await getUser(email);
+        if(exist) return alert("Tài khoản đã tồn tại");
+        await addUser(email,hash(pass));
+        alert("Đăng ký thành công! Bây giờ đăng nhập.");
+        toggleForm.click();
+    }
+};
+function showHome(){
+    loginForm.style.display='none';
+    homeDiv.style.display='block';
+    usernameSpan.textContent=localStorage.getItem('user');
+    loadGallery();
+}
+
+// ==================== LOGOUT ====================
+const logoutBtn=document.getElementById('logoutBtn');
+logoutBtn.onclick=()=>{localStorage.removeItem('user');homeDiv.style.display='none';loginForm.style.display='block';};
+
+// ==================== THEME ====================
+const themeToggle=document.getElementById('themeToggle');
+themeToggle.onclick=()=>{
+    document.body.classList.toggle('dark');
+    themeToggle.textContent=document.body.classList.contains('dark')?'🌙 Chế độ tối':'🌤 Chế độ sáng';
+};
+
+// ==================== UPLOAD ====================
+const fileInput=document.getElementById('fileInput');
+const dropzone=document.getElementById('dropzone');
+const galleryGrid=document.getElementById('galleryGrid');
+const coverArea=document.getElementById('coverArea');
+const countSpan=document.getElementById('count');
+const clearAllBtn=document.getElementById('clearAllBtn');
+const usernameSpan=document.getElementById('username');
+
+dropzone.onclick=()=>fileInput.click();
+fileInput.onchange=async e=>{
+    const files=e.target.files;
+    for(let f of files){
+        const reader=new FileReader();
+        reader.onload=async ev=>{
+            await addImage(ev.target.result,localStorage.getItem('user'));
+            loadGallery();
+        };
+        reader.readAsDataURL(f);
+    }
+    fileInput.value='';
+};
+
+clearAllBtn.onclick=async()=>{
+    await clearImages(localStorage.getItem('user'));
+    loadGallery();
+};
+
+async function loadGallery(){
+    const images=await getImages(localStorage.getItem('user'));
+    galleryGrid.innerHTML='';
+    images.forEach((img,i)=>{
+        const el=document.createElement('img');
+        el.src=img.data;
+        el.onclick=()=>{coverArea.innerHTML='';const c=document.createElement('img');c.src=img.data;coverArea.appendChild(c);};
+        galleryGrid.appendChild(el);
+    });
+    countSpan.textContent=images.length;
+}
+// ====================== Deleet 1 ảnh==============
+async function loadGallery(){
+    const images = await getImages(localStorage.getItem('user'));
+    galleryGrid.innerHTML = '';
+    images.forEach((img,i)=>{
+        const wrapper = document.createElement('div');
+        wrapper.style.position = 'relative';
+        wrapper.style.display = 'inline-block';
+
+        const el = document.createElement('img');
+        el.src = img.data;
+        el.style.width = '120px';
+        el.style.height = '120px';
+        el.style.objectFit = 'cover';
+        el.style.borderRadius = '8px';
+        el.style.cursor = 'pointer';
+        el.style.transition = '0.2s';
+        el.onclick = () => {
+            coverArea.innerHTML = '';
+            const c = document.createElement('img');
+            c.src = img.data;
+            coverArea.appendChild(c);
+        };
+
+        const delBtn = document.createElement('button');
+        delBtn.textContent = '🗑';
+        delBtn.style.position = 'absolute';
+        delBtn.style.top = '4px';
+        delBtn.style.right = '4px';
+        delBtn.style.padding = '2px 6px';
+        delBtn.style.border = 'none';
+        delBtn.style.borderRadius = '4px';
+        delBtn.style.background = '#ff4d4d';
+        delBtn.style.color = '#fff';
+        delBtn.style.cursor = 'pointer';
+        delBtn.onclick = async (e) => {
+            e.stopPropagation(); // không trigger chọn cover
+            await deleteImage(img.id);
+            loadGallery();
+        };
+
+        wrapper.appendChild(el);
+        wrapper.appendChild(delBtn);
+        galleryGrid.appendChild(wrapper);
+    });
+    countSpan.textContent = images.length;
+}
+
+// Xóa 1 ảnh
+function deleteImage(id){
+    return new Promise((res,rej)=>{
+        const t = db.transaction(STORE_IMAGES,'readwrite');
+        const s = t.objectStore(STORE_IMAGES);
+        const r = s.delete(id);
+        r.onsuccess = () => res();
+        r.onerror = e => rej(e.target.error);
+    });
+}
+
+
+// ==================== AUTO LOGIN ====================
+window.onload=()=>{
+    const u=localStorage.getItem('user');
+    if(u){showHome();}
+    else{loginForm.style.display='block';}
+};
+</script>
+</body>
+</html>
